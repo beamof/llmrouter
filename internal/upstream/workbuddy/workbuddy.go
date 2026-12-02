@@ -453,13 +453,17 @@ func wbResolveEffort(requested string, m *wbModelMeta) string {
 		if best != "" {
 			return best
 		}
-		min := m.Levels[0] // 全部档位都比请求高时取最低档
-		for _, l := range m.Levels {
-			if wbEffortRank(l) >= 0 && wbEffortRank(l) < wbEffortRank(min) {
-				min = l
+		// 全部档位都比请求高时取最低档；目录没有档位（Levels 为空）时退回 default，
+		// 不能直接取 Levels[0]——空片会 panic，把一次请求变成 500。
+		if len(m.Levels) > 0 {
+			min := m.Levels[0]
+			for _, l := range m.Levels {
+				if wbEffortRank(l) >= 0 && wbEffortRank(l) < wbEffortRank(min) {
+					min = l
+				}
 			}
+			return min
 		}
-		return min
 	}
 	return m.Default
 }
@@ -1674,10 +1678,14 @@ func (a *Adapter) attempt(w http.ResponseWriter, r *http.Request, c Candidate, s
 			sm.Apply(tm.Sample(usage, true))
 		}
 		if cerr != nil {
-			// 响应头已发出，无法换候选；记一条日志便于排查截断
-			a.rt.Logf(LogEntry{Level: "warn", Kind: domain.KindUpstream, KeyID: keyID,
-				ProviderID: c.Provider.ID, Model: c.Model.Name,
-				Message: "WorkBuddy 流式响应中断（已透传部分内容）", Detail: cerr.Error()})
+			// 响应头已发出，无法换候选；记一条日志便于排查截断。
+			// 终帧已下发时客户端断开头属正常收尾（openai-node 等看到 [DONE] 立刻 abort），
+			// 此时读错误必然是 context canceled/broken pipe，不算上游中断。
+			if !sn.Done {
+				a.rt.Logf(LogEntry{Level: "warn", Kind: domain.KindUpstream, KeyID: keyID,
+					ProviderID: c.Provider.ID, Model: c.Model.Name,
+					Message: "WorkBuddy 流式响应中断（已透传部分内容）", Detail: cerr.Error()})
+			}
 		}
 		return nil
 	}

@@ -209,6 +209,14 @@ func TestWBResolveEffort(t *testing.T) {
 	if got := wbResolveEffort("high", nil); got != "" {
 		t.Fatalf("无目录信息应返回空: %q", got)
 	}
+	// 目录没有档位表（Levels 为空）时不能取 Levels[0]，应退回 default
+	noLevels := &wbModelMeta{Default: "medium"}
+	if got := wbResolveEffort("low", noLevels); got != "medium" {
+		t.Fatalf("无档位表应退回 default: %q", got)
+	}
+	if got := wbResolveEffort("high", &wbModelMeta{}); got != "" {
+		t.Fatalf("无档位表且无 default 应返回空: %q", got)
+	}
 }
 
 func TestWBReasoningNormalize(t *testing.T) {
