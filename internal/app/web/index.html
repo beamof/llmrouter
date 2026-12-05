@@ -67,11 +67,15 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0}
+/* 阻止移动端浏览器的文字自动放大（换横屏、长页面时会把它算成“页面变了形”） */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{
   background:var(--bg);color:var(--tx);-webkit-font-smoothing:antialiased;
   font:14px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
 }
 button{font:inherit;color:inherit}
+/* 去掉双击缩放（移动端快速点两下按钮会放大页面）与点击延迟 */
+button,input,select,textarea,summary,label,a{touch-action:manipulation}
 code,.mono{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:12.5px}
 
 /* ---------- 布局 ---------- */
@@ -453,6 +457,13 @@ dialog::backdrop{background:var(--backdrop);backdrop-filter:blur(3px)}
 #banner{display:none;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:11px 16px;border-radius:12px;
   border:1px solid var(--banner-bd);background:var(--banner-bg);color:var(--banner-tx);font-size:12.5px}
 #banner.on{display:flex}
+
+/* 触屏设备：表单控件字号提到 16px —— iOS Safari 聚焦 <16px 的控件时会自动放大整页，
+   放大后可视区与屏幕宽度就对不上了（再点别处也不会自动缩回）。 */
+@media (hover:none) and (pointer:coarse){
+  input,select,textarea,input.mono,select.mono,textarea.mono{font-size:16px}
+  .suggest-menu button{font-size:15px}
+}
 
 @media (max-width:1120px){
   .stat-metrics .s{display:none}
