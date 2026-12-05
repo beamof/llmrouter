@@ -1313,7 +1313,7 @@ const LOG_KINDS = {
   session: ['session'],
   upstream: ['upstream', 'all_failed'],
   routing: ['no_candidate', 'bad_request'],
-  auth: ['auth', 'admin_auth', 'admin_locked'],
+  auth: ['auth'],
 };
 const LOG_KIND_LABEL = {
   session: ['ok', '会话'],
@@ -1322,8 +1322,6 @@ const LOG_KIND_LABEL = {
   no_candidate: ['warn', '无可用上游'],
   upstream: ['bad', '上游失败'],
   all_failed: ['bad', '全部失败'],
-  admin_auth: ['warn', '后台令牌'],
-  admin_locked: ['bad', '已锁定'],
   update: ['ok', '版本更新'],
 };
 

@@ -97,7 +97,7 @@ func (s *Server) checkAPIToken(r *http.Request) (string, bool) {
 // authGuard 返回鉴权守卫（懒初始化并同步当前配置）。
 func (s *Server) authGuard() *auth.Guard {
 	if s.guard == nil {
-		s.guard = auth.NewGuard(s.adminToken, s.trustProxy, s.logFail)
+		s.guard = auth.NewGuard(s.adminToken, s.trustProxy)
 	}
 	s.guard.AdminToken, s.guard.TrustProxy = s.adminToken, s.trustProxy
 	return s.guard

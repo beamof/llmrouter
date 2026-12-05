@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"llmrouter/internal/domain"
 	"llmrouter/internal/httpx"
 )
 
@@ -34,15 +33,14 @@ type fail struct {
 type Guard struct {
 	AdminToken string
 	TrustProxy bool
-	Log        func(domain.LogEntry)
 
 	mu    sync.Mutex
 	fails map[string]*fail
 }
 
 // NewGuard 创建鉴权守卫。
-func NewGuard(adminToken string, trustProxy bool, log func(domain.LogEntry)) *Guard {
-	return &Guard{AdminToken: adminToken, TrustProxy: trustProxy, Log: log, fails: map[string]*fail{}}
+func NewGuard(adminToken string, trustProxy bool) *Guard {
+	return &Guard{AdminToken: adminToken, TrustProxy: trustProxy, fails: map[string]*fail{}}
 }
 
 // Middleware 管理令牌中间件；令牌为空时放行。
@@ -55,11 +53,7 @@ func (g *Guard) Middleware(next http.Handler) http.Handler {
 		ip := g.ClientIP(r)
 		if until, locked := g.locked(ip); locked {
 			secs := int(time.Until(until).Seconds()) + 1
-			g.log(domain.LogEntry{
-				Level: "warn", Kind: domain.KindAdminLocked, Status: http.StatusUnauthorized,
-				Message: "管理令牌锁定期间的访问尝试",
-				Detail:  fmt.Sprintf("来源 %s，剩余 %d 秒", ip, secs),
-			})
+			// 令牌相关失败只做计数与锁定，不写异常日志（避免后台日志被鉴权噪音刷屏）
 			writeErr(w, http.StatusUnauthorized, fmt.Sprintf("尝试次数过多，请 %d 秒后再试", secs))
 			return
 		}
@@ -75,11 +69,6 @@ func (g *Guard) Middleware(next http.Handler) http.Handler {
 			} else if n := g.FailCount(ip); n > 0 && adminMaxFails-n <= 2 {
 				msg = fmt.Sprintf("管理令牌错误，再错 %d 次将锁定", adminMaxFails-n)
 			}
-			g.log(domain.LogEntry{
-				Level: "warn", Kind: domain.KindAdminAuth, Status: http.StatusUnauthorized,
-				Message: msg,
-				Detail:  fmt.Sprintf("来源 %s，%s %s", ip, r.Method, r.URL.Path),
-			})
 			writeErr(w, http.StatusUnauthorized, msg)
 			return
 		}
@@ -166,12 +155,6 @@ func (g *Guard) clear(ip string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.fails, ip)
-}
-
-func (g *Guard) log(e domain.LogEntry) {
-	if g.Log != nil {
-		g.Log(e)
-	}
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) { httpx.WriteErr(w, status, msg) }

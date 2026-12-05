@@ -41,8 +41,6 @@ const (
 	kindNoCandidate = domain.KindNoCandidate
 	kindUpstream    = domain.KindUpstream
 	kindAllFailed   = domain.KindAllFailed
-	kindAdminAuth   = domain.KindAdminAuth
-	kindAdminLocked = domain.KindAdminLocked
 	kindSession     = domain.KindSession
 	kindMuted       = domain.KindMuted
 	kindCheckin     = domain.KindCheckin

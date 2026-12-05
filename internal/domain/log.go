@@ -41,8 +41,6 @@ const (
 	KindNoCandidate = "no_candidate" // 没有可用上游
 	KindUpstream    = "upstream"     // 单个上游调用失败（可能已故障转移到下一个）
 	KindAllFailed   = "all_failed"   // 所有上游都失败，返回 502
-	KindAdminAuth   = "admin_auth"   // 后台令牌错误
-	KindAdminLocked = "admin_locked" // 后台令牌因连续错误被锁定
 	KindSession     = "session"      // 会话建立/切换绑定
 	KindMuted       = "muted"        // 上游 429，模型被自动静音
 	KindCheckin     = "checkin"      // WorkBuddy 签到/余额刷新结果
