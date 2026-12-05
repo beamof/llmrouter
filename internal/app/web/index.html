@@ -422,6 +422,29 @@ dialog::backdrop{background:var(--backdrop);backdrop-filter:blur(3px)}
   color:var(--err-tx);background:var(--err-bg);border:1px solid var(--err-bd);
 }
 
+/* ---------- 模型名建议下拉（自定义，手机端原生 datalist 不展示列表） ---------- */
+.suggest-wrap{position:relative;display:flex;align-items:center}
+.suggest-wrap>input{flex:1;min-width:0;padding-right:36px}
+.suggest-btn{
+  position:absolute;right:1px;top:1px;bottom:1px;width:32px;border:none;background:none;
+  border-radius:0 8px 8px 0;color:var(--mut);font-size:12px;cursor:pointer;
+}
+.suggest-btn:hover{color:var(--acc);background:var(--acc-l)}
+.suggest-menu{
+  position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:5;margin:0;padding:4px;
+  max-height:min(38vh,280px);overflow-y:auto;-webkit-overflow-scrolling:touch;
+  background:var(--card);border:1px solid var(--bd);border-radius:10px;
+  box-shadow:0 16px 40px -18px rgba(16,24,40,.35);
+}
+.suggest-menu[hidden]{display:none}
+.suggest-menu button{
+  display:block;width:100%;text-align:left;border:none;background:none;border-radius:8px;
+  padding:10px 10px;font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+  font-size:13px;color:var(--tx);cursor:pointer;
+}
+.suggest-menu button:hover,.suggest-menu button.on{background:var(--acc-l);color:var(--acc)}
+.suggest-empty{padding:10px;color:var(--mut);font-size:12.5px;line-height:1.6}
+
 /* ---------- 提示条 ---------- */
 #toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,14px);z-index:60;opacity:0;pointer-events:none;
   padding:9px 16px;border-radius:10px;background:var(--toast-bg);color:var(--toast-tx);font-size:12.5px;box-shadow:0 12px 30px -12px rgba(0,0,0,.45);transition:.22s}
@@ -966,8 +989,12 @@ dialog::backdrop{background:var(--backdrop);backdrop-filter:blur(3px)}
     <div class="field"><label>Provider *</label><select id="m-provider"></select></div>
     <div class="field" style="align-items:flex-start"><label>模型名 *</label>
       <div style="flex:1;min-width:0">
-        <input id="m-name" class="mono" list="upstream-models" placeholder="gpt-4o（可下拉选择，或手动输入）" style="width:100%">
-        <datalist id="upstream-models"></datalist>
+        <div class="suggest-wrap">
+          <input id="m-name" class="mono" placeholder="gpt-4o（可从列表选择，或手动输入）" style="width:100%"
+                 autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <button type="button" class="suggest-btn" id="m-name-toggle" title="显示上游模型列表" aria-label="显示上游模型列表">▾</button>
+          <div class="suggest-menu" id="m-name-menu" hidden></div>
+        </div>
         <div class="hint mono" id="m-external" style="margin-top:4px"></div>
         <div class="hint" id="m-fetch-status" style="margin-top:4px"></div>
       </div>
@@ -1061,6 +1088,7 @@ let S = {providers: [], groups: [], models: [], usage: [], session_usage: [], ba
 let page = 'home', stab = 'models', range = 'today', detailMode = 'model';
 let logFilter = 'all', expandedLogs = new Set();
 let needAuth = false, authorized = false, authMessage = '', editingModel = null, editingProvider = null, editingGroup = null;
+let upstreamModelIDs = []; // 当前 Provider 的上游模型名（模型名下拉建议）
 let activeGroup = ''; // 当前查看的路由组 ID，空 = 第一组
 
 const $ = id => document.getElementById(id);
@@ -2074,22 +2102,76 @@ function editModel(id) {
 }
 
 // 根据所选 provider 拉取上游 /models，填充模型名下拉建议
+// （用自定义下拉而非原生 datalist：iOS Safari 不渲染 datalist，安卓 Chrome 点输入框也不稳定展示）
 async function fetchUpstreamModels() {
   const pid = $('m-provider').value;
-  const dl = $('upstream-models'), st = $('m-fetch-status');
-  dl.innerHTML = '';
+  const st = $('m-fetch-status');
+  upstreamModelIDs = [];
+  hideModelSuggest();
   st.textContent = '正在从上游获取模型列表…';
   try {
     const r = await api('GET', '/api/providers/' + pid + '/models');
     const ids = r.models || [];
-    dl.innerHTML = ids.map(id => `<option value="${esc(id)}"></option>`).join('');
+    upstreamModelIDs = ids.slice().sort((a, b) => a.localeCompare(b));
     st.textContent = ids.length
-      ? `已从上游获取 ${ids.length} 个模型，点击模型名输入框下拉选择（也可手动输入）`
+      ? `已从上游获取 ${ids.length} 个模型，点输入框右侧 ▾ 或点输入框选择（也可手动输入）`
       : '上游返回了空模型列表，请手动填写';
+    if (!$('m-name-menu').hidden) renderModelSuggest(false);
   } catch (e) {
     st.textContent = '获取上游模型列表失败（' + e.message + '），可手动填写';
   }
 }
+
+// ---------- 模型名建议下拉 ----------
+// 点 ▾、聚焦或点击输入框时列全部（高亮当前值）；只有正在输入时才按关键字过滤
+function showModelSuggest(filterByQuery) {
+  renderModelSuggest(filterByQuery);
+  $('m-name-menu').hidden = false;
+  if (!filterByQuery) {
+    const on = $('m-name-menu').querySelector('button.on');
+    if (on) on.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function hideModelSuggest() { $('m-name-menu').hidden = true; }
+
+function renderModelSuggest(filterByQuery) {
+  const box = $('m-name-menu');
+  const cur = $('m-name').value.trim();
+  const q = filterByQuery ? cur.toLowerCase() : '';
+  if (!upstreamModelIDs.length) {
+    box.innerHTML = '<div class="suggest-empty">上游未返回模型列表，可直接手动输入</div>';
+    return;
+  }
+  const ids = upstreamModelIDs.filter(id => !q || id.toLowerCase().includes(q));
+  if (!ids.length) {
+    box.innerHTML = '<div class="suggest-empty">没有匹配的模型，可直接手动输入</div>';
+    return;
+  }
+  box.innerHTML = ids.map(id =>
+    `<button type="button" data-value="${esc(id)}"${id === cur ? ' class="on"' : ''}>${esc(id)}</button>`
+  ).join('');
+}
+
+// 用 pointerdown 选中：点击时先于 blur 生效，触屏与鼠标行为一致
+$('m-name-menu').addEventListener('pointerdown', e => {
+  const b = e.target.closest('button[data-value]');
+  if (!b) return;
+  e.preventDefault();
+  $('m-name').value = b.dataset.value;
+  updateModelExternal();
+  hideModelSuggest();
+});
+// 点建议区以外关闭；捕获阶段监听，避免被其他按钮的 click 处理拦下
+document.addEventListener('pointerdown', e => {
+  if (!$('m-name-menu').hidden && !e.target.closest('.suggest-wrap')) hideModelSuggest();
+}, true);
+$('m-name-toggle').addEventListener('click', e => {
+  e.preventDefault();
+  if ($('m-name-menu').hidden) showModelSuggest(false); else hideModelSuggest();
+});
+$('m-name').addEventListener('focus', () => showModelSuggest(false));
+$('m-name').addEventListener('click', () => { if ($('m-name-menu').hidden) showModelSuggest(false); });
 // 直连模型对外名 = provider 名/上游模型名；此处仅输入时预览，保存后以后端规范化的值为准
 function updateModelExternal() {
   const p = S.providers.find(x => x.id === $('m-provider').value);
@@ -2099,7 +2181,7 @@ function updateModelExternal() {
     : '直连请求名为 provider/模型名；provider 名与模型名都必须唯一';
 }
 $('m-provider').onchange = () => { fetchUpstreamModels(); updateModelExternal(); };
-$('m-name').oninput = updateModelExternal;
+$('m-name').oninput = () => { updateModelExternal(); if ($('m-name-menu').hidden) showModelSuggest(true); else renderModelSuggest(true); };
 
 function addMuteRow(from = '09:00', to = '18:00') {
   const div = document.createElement('div');
