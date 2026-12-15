@@ -168,7 +168,8 @@ func (a *Adapter) completeLogin(state, callbackURL string) (*zedLoginSession, er
 		a.loginCloseListener(sess)
 		return sess, err
 	}
-	// 同账号已绑过：沿用其 system_id 与已选组织（安装标识绑定真实安装，不该随本次表单漂移）
+	// 同账号已绑过：沿用其 system_id、已选组织与代理（安装标识绑定真实安装，不该随本次表单漂移；
+	// 代理是出站网络路径，登录表单无从得知，丢了会退回直连）
 	systemID, orgID := sess.systemID, ""
 	proxy := ""
 	if old, ok := a.rt.Store.ProviderByZedUser(userID); ok && old.Zed != nil {
@@ -176,6 +177,7 @@ func (a *Adapter) completeLogin(state, callbackURL string) (*zedLoginSession, er
 			systemID = old.Zed.SystemID
 		}
 		orgID = old.Zed.OrganizationID
+		proxy = old.Proxy
 	}
 	cred := &ZedCred{UserID: userID, SystemID: systemID, OrganizationID: orgID, NativeCredential: native}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -226,7 +228,7 @@ func (a *Adapter) persistLogin(cred *ZedCred, name, proxy string) string {
 	completions := a.cloud() + "/completions"
 	p := &Provider{Kind: "zed", BaseURL: completions, Proxy: proxy, Zed: cred}
 	if old, ok := a.rt.Store.ProviderByZedUser(cred.UserID); ok {
-		p.ID, p.Name = old.ID, old.Name // 原地更新：保留 ID/名称/代理
+		p.ID, p.Name, p.Proxy = old.ID, old.Name, old.Proxy // 原地更新：保留 ID/名称/代理
 	}
 	if p.Name == "" {
 		p.Name = strings.TrimSpace(name)

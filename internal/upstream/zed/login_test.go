@@ -12,6 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"llmrouter/internal/domain"
+	"llmrouter/internal/store"
+	"llmrouter/internal/upstream"
 )
 
 // zedFakeCloud 伪造 cloud.zed.dev：llm_tokens / models / users/me / completions
@@ -31,6 +35,35 @@ func zedTestJWT(t *testing.T, ttl time.Duration) string {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(ttl).Unix())))
 	return header + "." + payload + ".sig"
+}
+
+// TestZedPersistLoginKeepsProxy 同账号重复登录是原地更新，必须沿用已有 provider
+// 的 ID / 名称 / 代理：代理是出站网络路径，登录表单无从得知，丢了就会退回直连
+// （Zed 会按出口 IP 对模型做地区限制，例如 CN 直连 gpt-* 返回 451）。
+func TestZedPersistLoginKeepsProxy(t *testing.T) {
+	st, err := store.LoadStore(t.TempDir() + "/data.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(&upstream.Runtime{Store: st, Clients: upstream.NewClientFactory(&http.Client{})}, "")
+	old := &domain.Provider{
+		ID: "p69", Name: "Zed · alice", Kind: "zed",
+		BaseURL: "https://cloud.zed.dev/completions", Proxy: "socks5://127.0.0.1:1080",
+		Zed: &domain.ZedCred{UserID: "user-1"},
+	}
+	st.UpsertProvider(old)
+
+	id := a.persistLogin(&domain.ZedCred{UserID: "user-1"}, "另一个名字", "")
+	p, ok := st.Provider(id)
+	if !ok {
+		t.Fatalf("登录后应存在 provider %q", id)
+	}
+	if p.ID != old.ID || p.Name != old.Name {
+		t.Fatalf("原地更新应保留 ID/名称: got %q/%q want %q/%q", p.ID, p.Name, old.ID, old.Name)
+	}
+	if p.Proxy != old.Proxy {
+		t.Fatalf("原地更新应保留代理: got %q want %q", p.Proxy, old.Proxy)
+	}
 }
 
 // zedStartFakeCloud 起一个伪造云端，返回注入了 zedBase 的 Server 与 app
