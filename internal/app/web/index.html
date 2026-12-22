@@ -2972,7 +2972,7 @@ function wbRenderStatus() {
   if (wbCred.usage) html += ' · ' + wbUsageInline(wbCred.usage);
   if (editingProvider) {
     html += ` <button class="btn mini" onclick="wbRefreshNow('${editingProvider.id}')">立即续期</button>`;
-    if ($('p-kind').value === 'workbuddy' && !wbCred.enterprise_id)
+    if ($('p-kind').value.startsWith('workbuddy') && !wbCred.enterprise_id)
       html += ` <button class="btn mini" onclick="wbCheckinNow('${editingProvider.id}')">签到</button>`;
     html += ` <button class="btn mini" onclick="wbUsageNow('${editingProvider.id}')">查余额</button>`;
   }

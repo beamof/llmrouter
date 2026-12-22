@@ -4,6 +4,7 @@ package workbuddy
 //（国内/国际/企业）、余额快照落盘与自动签到时点计算。
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,5 +81,27 @@ func TestWBAccountGap(t *testing.T) {
 		if got := wbAccountGap(); got < time.Minute || got > 3*time.Minute {
 			t.Fatalf("账号间隔 %v 超出 [1m, 3m]", got)
 		}
+	}
+}
+
+// 国际版签到请求头用桌面 Electron UA，国内版维持控制面 CLI 指纹。
+func TestWBCheckinHeader(t *testing.T) {
+	cred := &WorkBuddyCred{UID: "u", AccessToken: "at"}
+	intl := wbCheckinHeader(&wbIntl, cred)
+	if got := intl.Get("User-Agent"); got != wbCheckinUserAgent() || !strings.Contains(got, "WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5") {
+		t.Fatalf("国际版 UA 不对: %q", got)
+	}
+	if intl.Get("X-IDE-Type") != "WorkBuddy" {
+		t.Fatalf("国际版应带 X-IDE-Type: WorkBuddy: %v", intl)
+	}
+	if intl.Get("Authorization") != "Bearer at" || intl.Get("X-User-Id") != "u" || intl.Get("Origin") != "https://www.codebuddy.ai" {
+		t.Fatalf("国际版鉴权/来源头不对: %v", intl)
+	}
+	cn := wbCheckinHeader(&wbCN, cred)
+	if got := cn.Get("User-Agent"); got != wbCLIUserAgent() {
+		t.Fatalf("国内版 UA 应保持 CLI 指纹: %q", got)
+	}
+	if cn.Get("Origin") != "https://www.codebuddy.cn" {
+		t.Fatalf("国内版 Origin 不对: %q", cn.Get("Origin"))
 	}
 }

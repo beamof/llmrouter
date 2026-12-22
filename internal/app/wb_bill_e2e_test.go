@@ -78,14 +78,17 @@ func TestWBCheckinSemantics(t *testing.T) {
 			s, _ := newTestServer(t)
 			p, _ := addWBProviderModel(t, s, up.URL, "glm-5.0", &WorkBuddyCred{UID: "u", AccessToken: "at-1"})
 			got, err := s.wbAdapter().Checkin(*p)
-			if got != tc.wantAlready {
-				t.Fatalf("already = %v, want %v（err=%v）", got, tc.wantAlready, err)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("应报错含 %q: %v", tc.wantErr, err)
+				}
+				return
 			}
-			if tc.wantErr == "" && err != nil {
+			if err != nil {
 				t.Fatalf("不应报错: %v", err)
 			}
-			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
-				t.Fatalf("应报错含 %q: %v", tc.wantErr, err)
+			if got == nil || got.Already != tc.wantAlready {
+				t.Fatalf("already = %v, want %v（err=%v）", got, tc.wantAlready, err)
 			}
 		})
 	}
@@ -106,9 +109,9 @@ func TestWBCheckinBareHTTPErrorIsFailure(t *testing.T) {
 			}, `{"code":0,"data":{}}`, `{"code":0,"data":{}}`)
 			s, _ := newTestServer(t)
 			p, _ := addWBProviderModel(t, s, up.URL, "glm-5.0", &WorkBuddyCred{UID: "u", AccessToken: "at-1"})
-			already, err := s.wbAdapter().Checkin(*p)
-			if err == nil || already {
-				t.Fatalf("HTTP 500 应报错: already=%v err=%v", already, err)
+			res, err := s.wbAdapter().Checkin(*p)
+			if err == nil || (res != nil && res.Already) {
+				t.Fatalf("HTTP 500 应报错: res=%+v err=%v", res, err)
 			}
 			if !strings.Contains(err.Error(), "HTTP 500") {
 				t.Fatalf("错误应带状态码: %v", err)
@@ -218,9 +221,9 @@ func TestWBCheckinRefreshExpiredTokenAndRetries(t *testing.T) {
 		UID: "u", AccessToken: "at-old", RefreshToken: "rt-old",
 		ExpiresAt: workbuddy.TimePtr(time.Now().Add(time.Hour)),
 	})
-	already, err := s.wbAdapter().Checkin(*p)
-	if err != nil || already {
-		t.Fatalf("续期重试后应签到成功: already=%v err=%v", already, err)
+	res, err := s.wbAdapter().Checkin(*p)
+	if err != nil || res == nil || res.Already {
+		t.Fatalf("续期重试后应签到成功: res=%+v err=%v", res, err)
 	}
 	if got := (*hits)["refresh"].Load(); got != 1 {
 		t.Fatalf("凭证失效应强制续期一次，实际 %d 次", got)
@@ -323,16 +326,23 @@ func TestWBEnterpriseUsage(t *testing.T) {
 }
 
 func TestWBCheckinHandlerRouting(t *testing.T) {
-	var checkinBody, resourceBody map[string]any
-	var checkinHdr http.Header
+	var checkinBody, resourceBody, statusBody map[string]any
+	var checkinHdr, statusHdr http.Header
 	up, hits := wbBillingUpstream(t, func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"code":0,"data":{}}`)
+		fmt.Fprint(w, `{"code":0,"data":{"credit":25}}`)
 	}, `{"code":0,"data":{"Response":{"Data":{"Accounts":[{"CapacitySize":2000,"CapacityRemain":1600}]}}}}`,
 		`{"code":0,"data":{"credit":10,"limitNum":2000}}`)
 	mux := up.Config.Handler.(*http.ServeMux) // 包一层捕获请求形状后转给计费 mux
 	up2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/v2/billing/meter/checkin-activity-status":
+			b, _ := io.ReadAll(r.Body)
+			json.Unmarshal(b, &statusBody)
+			statusHdr = r.Header.Clone()
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"active":true,"today_checked_in":false,"daily_credit":25}}`)
+			return
 		case "/v2/billing/meter/daily-checkin":
 			b, _ := io.ReadAll(r.Body)
 			json.Unmarshal(b, &checkinBody)
@@ -379,12 +389,30 @@ func TestWBCheckinHandlerRouting(t *testing.T) {
 		t.Fatalf("余额快照应写入凭证: %#v", st.WB)
 	}
 
-	// 国际版：直接 400，不触达计费端点
+	// 国际版（WorkBuddy AI）：两步签到（先活动状态再提交）+ 刷新余额，桌面 Electron UA
 	pIntl := &Provider{Name: "wb-intl", Kind: "workbuddy-intl", BaseURL: up2.URL + "/v2", WB: &WorkBuddyCred{UID: "i", AccessToken: "at-1"}}
 	s.store.UpsertProvider(pIntl)
 	resp, body = postJSON(t, app, "/api/providers/"+pIntl.ID+"/wb-checkin", `{}`)
-	if resp.StatusCode != 400 || !strings.Contains(body, "国际版") {
-		t.Fatalf("国际版签到应 400: %d %s", resp.StatusCode, body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("国际版签到应成功: %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `"already_checked_in":false`) || !strings.Contains(body, `"credit":25`) || !strings.Contains(body, `"message":"签到成功（+25 积分）"`) {
+		t.Fatalf("国际版签到响应应含积分与文案: %s", body)
+	}
+	if len(statusBody) != 0 {
+		t.Fatalf("活动状态请求体应为空 JSON: %v", statusBody)
+	}
+	if statusHdr.Get("Authorization") != "Bearer at-1" || statusHdr.Get("X-User-Id") != "i" || statusHdr.Get("User-Agent") != workbuddy.CheckinUserAgent() || statusHdr.Get("X-IDE-Type") != "WorkBuddy" {
+		t.Fatalf("国际版活动状态请求头不对: %v", statusHdr)
+	}
+	if checkinHdr.Get("User-Agent") != workbuddy.CheckinUserAgent() || checkinHdr.Get("Origin") != "https://www.codebuddy.ai" {
+		t.Fatalf("国际版签到请求头不对: %v", checkinHdr)
+	}
+	if (*hits)["daily-checkin"].Load() != 2 || (*hits)["get-user-resource"].Load() != 2 {
+		t.Fatalf("国际版应各调一次签到与余额接口: daily=%d resource=%d", (*hits)["daily-checkin"].Load(), (*hits)["get-user-resource"].Load())
+	}
+	if st, _ := s.store.Provider(pIntl.ID); st.WB == nil || st.WB.LastCheckinDay != workbuddy.CheckinDay(time.Now()) {
+		t.Fatalf("国际版签到日期应落盘: %#v", st.WB)
 	}
 
 	// 企业账号：不签个人到，改查企业积分（credit 10 / limit 2000 → 剩 1990）
@@ -395,7 +423,7 @@ func TestWBCheckinHandlerRouting(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(body, "企业账号") || !strings.Contains(body, `"remain":1990`) {
 		t.Fatalf("企业签到应走积分刷新: %d %s", resp.StatusCode, body)
 	}
-	if (*hits)["daily-checkin"].Load() != 1 { // 仍是个人那次，企业没有再签
+	if (*hits)["daily-checkin"].Load() != 2 { // 国内 + 国际个人各一次，企业没有再签
 		t.Fatalf("企业账号不应调用个人签到: %d", (*hits)["daily-checkin"].Load())
 	}
 }
@@ -412,5 +440,267 @@ func TestWBUsageHandler(t *testing.T) {
 	}
 	if st, _ := s.store.Provider(p.ID); st.WB.Usage == nil || !st.WB.Usage.Unlimited {
 		t.Fatalf("快照应落盘: %#v", st.WB.Usage)
+	}
+}
+
+// ── 国际版（WorkBuddy AI）签到 ─────────────────────────────────────────────
+
+// wbIntlUpstream 国际版计费伪造上游：活动状态 / 提交签到 / 额度摘要 / 额度 / 续期
+// 各自可控，并统计各端点命中次数。summary 为 nil 时额度摘要按成功返回。
+func wbIntlUpstream(t *testing.T, status, claim, summary func(http.ResponseWriter, *http.Request)) (*httptest.Server, *map[string]*atomic.Int32) {
+	t.Helper()
+	hits := map[string]*atomic.Int32{
+		"checkin-activity-status": {}, "daily-checkin": {}, "get-user-resource-summary": {},
+		"get-user-resource": {}, "refresh": {},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v2/billing/meter/checkin-activity-status", func(w http.ResponseWriter, r *http.Request) {
+		hits["checkin-activity-status"].Add(1)
+		status(w, r)
+	})
+	mux.HandleFunc("POST /v2/billing/meter/daily-checkin", func(w http.ResponseWriter, r *http.Request) {
+		hits["daily-checkin"].Add(1)
+		claim(w, r)
+	})
+	mux.HandleFunc("POST /billing/meter/get-user-resource-summary", func(w http.ResponseWriter, r *http.Request) {
+		hits["get-user-resource-summary"].Add(1)
+		if summary != nil {
+			summary(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"code":0,"data":{}}`)
+	})
+	mux.HandleFunc("POST /v2/billing/meter/get-user-resource", func(w http.ResponseWriter, r *http.Request) {
+		hits["get-user-resource"].Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"code":0,"data":{}}`)
+	})
+	mux.HandleFunc("POST /v2/plugin/auth/token/refresh", func(w http.ResponseWriter, r *http.Request) {
+		hits["refresh"].Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"code":0,"data":{"accessToken":"at-new","refreshToken":"rt-new","expiresIn":3600}}`)
+	})
+	up := httptest.NewServer(mux)
+	t.Cleanup(up.Close)
+	return up, &hits
+}
+
+func addWBIntlProvider(t *testing.T, s *Server, endpoint string, cred *WorkBuddyCred) *Provider {
+	t.Helper()
+	p := &Provider{Name: "wb-intl-p", Kind: "workbuddy-intl", BaseURL: endpoint + "/v2", WB: cred}
+	s.store.UpsertProvider(p)
+	return p
+}
+
+// 国际版签到：先查活动状态，仅在活动进行中且当天未签时提交；成功后记录当天已签。
+func TestWBCheckinIntlClaim(t *testing.T) {
+	var statusHdr, claimHdr http.Header
+	var claimBody []byte
+	up, hits := wbIntlUpstream(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			statusHdr = r.Header.Clone()
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"active":true,"today_checked_in":false,"daily_credit":25}}`)
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			claimHdr = r.Header.Clone()
+			claimBody, _ = io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"credit":25,"streak_days":3,"message":"签到成功，连续签到3天"}}`)
+		}, nil)
+	s, _ := newTestServer(t)
+	p := addWBIntlProvider(t, s, up.URL, &WorkBuddyCred{UID: "u-i", AccessToken: "at-i"})
+	res, err := s.wbAdapter().Checkin(*p)
+	if err != nil || res == nil {
+		t.Fatalf("国际版签到应成功: res=%+v err=%v", res, err)
+	}
+	if res.Already || res.Inactive || res.Ineligible || res.Credit != 25 || res.Streak != 3 || res.Message != "签到成功，连续签到3天" {
+		t.Fatalf("签到结果不对: %+v", res)
+	}
+	if (*hits)["checkin-activity-status"].Load() != 1 || (*hits)["daily-checkin"].Load() != 1 {
+		t.Fatalf("应各请求一次: status=%d claim=%d", (*hits)["checkin-activity-status"].Load(), (*hits)["daily-checkin"].Load())
+	}
+	if string(claimBody) != "{}" {
+		t.Fatalf("签到请求体应为空 JSON: %q", claimBody)
+	}
+	if statusHdr.Get("Authorization") != "Bearer at-i" || statusHdr.Get("X-User-Id") != "u-i" ||
+		statusHdr.Get("User-Agent") != workbuddy.CheckinUserAgent() || statusHdr.Get("X-IDE-Type") != "WorkBuddy" {
+		t.Fatalf("活动状态请求头不对: %v", statusHdr)
+	}
+	if claimHdr.Get("User-Agent") != workbuddy.CheckinUserAgent() || claimHdr.Get("Origin") != "https://www.codebuddy.ai" ||
+		claimHdr.Get("Referer") != "https://www.codebuddy.ai/" || claimHdr.Get("Accept-Language") != "en-US" {
+		t.Fatalf("签到请求头不对: %v", claimHdr)
+	}
+	if st, _ := s.store.Provider(p.ID); st.WB == nil || st.WB.LastCheckinDay != workbuddy.CheckinDay(time.Now()) {
+		t.Fatalf("应记录当天已签: %#v", st.WB)
+	}
+}
+
+// 活动状态已签（today_checked_in）：不提交签到，记为已签；活动未开启：结果为 inactive 且不记已签。
+func TestWBCheckinIntlAlreadyAndInactive(t *testing.T) {
+	t.Run("今日已签", func(t *testing.T) {
+		up, hits := wbIntlUpstream(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"code":0,"data":{"active":true,"today_checked_in":true,"today_credit":25,"streak_days":4}}`)
+			},
+			func(w http.ResponseWriter, r *http.Request) { t.Error("已签时不应再提交签到") }, nil)
+		s, _ := newTestServer(t)
+		p := addWBIntlProvider(t, s, up.URL, &WorkBuddyCred{UID: "u-i", AccessToken: "at-i"})
+		res, err := s.wbAdapter().Checkin(*p)
+		if err != nil || res == nil || !res.Already || res.Credit != 25 || res.Streak != 4 {
+			t.Fatalf("应返回已签结果: res=%+v err=%v", res, err)
+		}
+		if (*hits)["daily-checkin"].Load() != 0 {
+			t.Fatalf("已签时不应提交签到: %d", (*hits)["daily-checkin"].Load())
+		}
+		if st, _ := s.store.Provider(p.ID); st.WB.LastCheckinDay != workbuddy.CheckinDay(time.Now()) {
+			t.Fatalf("应记录当天已签: %q", st.WB.LastCheckinDay)
+		}
+	})
+	t.Run("活动未开启", func(t *testing.T) {
+		up, hits := wbIntlUpstream(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"code":0,"data":{"active":false,"today_checked_in":false}}`)
+			},
+			func(w http.ResponseWriter, r *http.Request) { t.Error("活动未开启时不应提交签到") }, nil)
+		s, _ := newTestServer(t)
+		p := addWBIntlProvider(t, s, up.URL, &WorkBuddyCred{UID: "u-i", AccessToken: "at-i"})
+		res, err := s.wbAdapter().Checkin(*p)
+		if err != nil || res == nil || !res.Inactive || res.Already {
+			t.Fatalf("应返回 inactive: res=%+v err=%v", res, err)
+		}
+		if (*hits)["daily-checkin"].Load() != 0 {
+			t.Fatalf("活动未开启时不应提交签到: %d", (*hits)["daily-checkin"].Load())
+		}
+		if st, _ := s.store.Provider(p.ID); st.WB.LastCheckinDay != "" {
+			t.Fatalf("未签到不应记录日期: %q", st.WB.LastCheckinDay)
+		}
+	})
+}
+
+// 业务码 1002 无资格：结果 ineligible，不重试、不记已签。
+func TestWBCheckinIntlIneligibleNoRetry(t *testing.T) {
+	old := workbuddy.CheckinRetryDelay
+	workbuddy.CheckinRetryDelay = 0
+	t.Cleanup(func() { workbuddy.CheckinRetryDelay = old })
+
+	up, hits := wbIntlUpstream(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"active":true,"today_checked_in":false}}`)
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"code":1002,"msg":"not eligible"}`)
+		}, nil)
+	s, _ := newTestServer(t)
+	p := addWBIntlProvider(t, s, up.URL, &WorkBuddyCred{UID: "u-i", AccessToken: "at-i"})
+	res, err := s.wbAdapter().Checkin(*p)
+	if err != nil || res == nil || !res.Ineligible || res.Message != "not eligible" || res.Already {
+		t.Fatalf("应返回 ineligible: res=%+v err=%v", res, err)
+	}
+	if st, _ := s.store.Provider(p.ID); st.WB.LastCheckinDay != "" {
+		t.Fatalf("无资格不应记录已签: %q", st.WB.LastCheckinDay)
+	}
+	// 自动签到轮转不把「无资格」当失败重试：一轮只请求一次提交
+	s.wbAdapter().CheckinRound(time.Now())
+	if got := (*hits)["daily-checkin"].Load(); got != 2 { // 1 次手动 + 1 次轮转，无额外重试
+		t.Fatalf("无资格不应触发重试: 提交请求 %d 次", got)
+	}
+}
+
+// 签到 401 而额度摘要可读：登录有效，是上游要求官方客户端，记为 ineligible，不续期。
+func TestWBCheckinIntlOwnApp401(t *testing.T) {
+	up, hits := wbIntlUpstream(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"active":true,"today_checked_in":false}}`)
+		},
+		func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) }, nil)
+	s, _ := newTestServer(t)
+	p := addWBIntlProvider(t, s, up.URL, &WorkBuddyCred{UID: "u-i", AccessToken: "at-i", RefreshToken: "rt-i",
+		ExpiresAt: workbuddy.TimePtr(time.Now().Add(time.Hour))})
+	res, err := s.wbAdapter().Checkin(*p)
+	if err != nil || res == nil || !res.Ineligible || !strings.Contains(res.Message, "官方客户端") || res.Already {
+		t.Fatalf("应返回需官方客户端的 ineligible: res=%+v err=%v", res, err)
+	}
+	if (*hits)["get-user-resource-summary"].Load() != 1 || (*hits)["refresh"].Load() != 0 {
+		t.Fatalf("应探测额度摘要且不续期: summary=%d refresh=%d", (*hits)["get-user-resource-summary"].Load(), (*hits)["refresh"].Load())
+	}
+	if st, _ := s.store.Provider(p.ID); st.WB.LastCheckinDay != "" {
+		t.Fatalf("未签到不应记录日期: %q", st.WB.LastCheckinDay)
+	}
+}
+
+// 签到 401 且额度摘要也 401（真凭证失效）：强制续期一次并用新 token 重试。
+func TestWBCheckinIntlRefreshExpiredToken(t *testing.T) {
+	var claims atomic.Int32
+	var claimHdrs []string
+	up, hits := wbIntlUpstream(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"active":true,"today_checked_in":false}}`)
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			claimHdrs = append(claimHdrs, r.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", "application/json")
+			if claims.Add(1) == 1 {
+				w.WriteHeader(401)
+				fmt.Fprint(w, `{"code":401,"msg":"token expired"}`)
+				return
+			}
+			fmt.Fprint(w, `{"code":0,"data":{"credit":25}}`)
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"code":401,"msg":"token expired"}`)
+		})
+	s, _ := newTestServer(t)
+	p := addWBIntlProvider(t, s, up.URL, &WorkBuddyCred{UID: "u-i", AccessToken: "at-old", RefreshToken: "rt-i",
+		ExpiresAt: workbuddy.TimePtr(time.Now().Add(time.Hour))})
+	res, err := s.wbAdapter().Checkin(*p)
+	if err != nil || res == nil || res.Already || res.Ineligible || res.Credit != 25 {
+		t.Fatalf("续期重试后应签到成功: res=%+v err=%v", res, err)
+	}
+	if (*hits)["refresh"].Load() != 1 {
+		t.Fatalf("凭证失效应强制续期一次: %d", (*hits)["refresh"].Load())
+	}
+	if len(claimHdrs) != 2 || claimHdrs[0] != "Bearer at-old" || claimHdrs[1] != "Bearer at-new" {
+		t.Fatalf("重试应使用续期后的新 token: %v", claimHdrs)
+	}
+	if st, _ := s.store.Provider(p.ID); st.WB == nil || st.WB.AccessToken != "at-new" || st.WB.LastCheckinDay != workbuddy.CheckinDay(time.Now()) {
+		t.Fatalf("续期结果与签到日期应落盘: %#v", st.WB)
+	}
+}
+
+// 自动签到轮转纳入国际版：一轮签到后同日重跑不再请求，余额快照仍刷新。
+func TestWBCheckinRoundIncludesIntl(t *testing.T) {
+	up, hits := wbIntlUpstream(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"active":true,"today_checked_in":false}}`)
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"credit":25}}`)
+		}, nil)
+	s, _ := newTestServer(t)
+	p := addWBIntlProvider(t, s, up.URL, &WorkBuddyCred{UID: "u-i", AccessToken: "at-i"})
+	now := time.Now()
+	s.wbAdapter().CheckinRound(now)
+	s.wbAdapter().CheckinRound(now)
+	if got := (*hits)["daily-checkin"].Load(); got != 1 {
+		t.Fatalf("国际版同日应只签到一次，实际 %d 次", got)
+	}
+	if got := (*hits)["get-user-resource"].Load(); got != 2 {
+		t.Fatalf("每轮都应刷新余额，实际 %d 次", got)
+	}
+	if st, _ := s.store.Provider(p.ID); st.WB == nil || st.WB.LastCheckinDay != workbuddy.CheckinDay(now) {
+		t.Fatalf("签到日期应按北京时间落盘: %#v", st.WB)
 	}
 }

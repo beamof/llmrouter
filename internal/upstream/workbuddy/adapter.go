@@ -124,8 +124,8 @@ func (a *Adapter) Models(p domain.Provider) []string {
 	return append([]string(nil), ids...)
 }
 
-// Checkin 手动签到。
-func (a *Adapter) Checkin(p domain.Provider) (already bool, err error) { return a.checkin(p) }
+// Checkin 手动签到（国内版与国际版个人账号）。
+func (a *Adapter) Checkin(p domain.Provider) (*CheckinResult, error) { return a.checkin(p) }
 
 // UserResource 读取余额快照。
 func (a *Adapter) UserResource(p domain.Provider) (*domain.WBUsage, error) { return a.userResource(p) }
@@ -219,6 +219,9 @@ func TimePtr(t time.Time) *time.Time { return wbTimePtr(t) }
 
 // CLIUserAgent 官方 CLI User-Agent。
 func CLIUserAgent() string { return wbCLIUserAgent() }
+
+// CheckinUserAgent 国际版签到接口的桌面 Electron User-Agent。
+func CheckinUserAgent() string { return wbCheckinUserAgent() }
 
 // UTC8 东八区时区。
 var UTC8 = wbUTC8

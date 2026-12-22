@@ -679,7 +679,7 @@ func (s *Server) handleWBRefresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleWBCheckin 手动签到（仅国内版；企业账号不做个人签到，改为刷新企业积分），
+// handleWBCheckin 手动签到（国内版与国际版个人账号；企业账号不做个人签到，改为刷新企业积分），
 // 无论哪条路径都顺带刷新一次余额快照。
 func (s *Server) handleWBCheckin(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.store.Provider(r.PathValue("id"))
@@ -692,26 +692,55 @@ func (s *Server) handleWBCheckin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "该 provider 不是 WorkBuddy 类型")
 		return
 	}
-	if e.Intl() {
-		writeErr(w, http.StatusBadRequest, "国际版不支持签到")
-		return
-	}
 	res := map[string]any{}
 	if cred.EnterpriseID != "" {
 		res["message"] = "企业账号不支持个人签到，已刷新企业积分"
 	} else {
-		already, err := s.wbAdapter().Checkin(p)
+		cr, err := s.wbAdapter().Checkin(p)
 		if err != nil {
 			s.logFail(LogEntry{Level: "warn", Kind: kindCheckin, ProviderID: p.ID,
 				Message: "WorkBuddy 手动签到失败", Detail: err.Error()})
 			writeErr(w, http.StatusBadGateway, "签到失败: "+err.Error())
 			return
 		}
-		res["already_checked_in"] = already
-		if already {
-			res["message"] = "今天已签到，请明天再来"
-		} else {
-			res["message"] = "签到成功"
+		res["already_checked_in"] = cr.Already
+		if cr.Inactive {
+			res["inactive"] = true
+		}
+		if cr.Ineligible {
+			res["ineligible"] = true
+		}
+		if cr.Credit > 0 {
+			res["credit"] = cr.Credit
+		}
+		if cr.Streak > 0 {
+			res["streak"] = cr.Streak
+		}
+		switch {
+		case cr.Inactive:
+			msg := "签到活动未开启或已过期"
+			if cr.Message != "" {
+				msg += "：" + cr.Message
+			}
+			res["message"] = msg
+		case cr.Ineligible:
+			msg := "该账号不参与签到"
+			if cr.Message != "" {
+				msg += "：" + cr.Message
+			}
+			res["message"] = msg
+		case cr.Already:
+			if cr.Credit > 0 {
+				res["message"] = fmt.Sprintf("今天已签到（+%g 积分）", cr.Credit)
+			} else {
+				res["message"] = "今天已签到，请明天再来"
+			}
+		default:
+			if cr.Credit > 0 {
+				res["message"] = fmt.Sprintf("签到成功（+%g 积分）", cr.Credit)
+			} else {
+				res["message"] = "签到成功"
+			}
 		}
 	}
 	if u, err := s.wbAdapter().UserResource(p); err == nil {

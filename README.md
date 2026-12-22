@@ -80,7 +80,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 导入账号（登录 / 粘贴凭证）只创建 Provider，**不自动创建任何模型**；模型在「模型路由」页按需添加，
 「添加模型」对话框会从上游目录（或内置目录）拉取模型名做建议。
 
-- **WorkBuddy**：复用官方客户端登录态（glm、deepseek、minimax、kimi、hunyuan 等），凭证自动续期；非流式请求由网关聚合返回
+- **WorkBuddy**：复用官方客户端登录态（glm、deepseek、minimax、kimi、hunyuan 等），凭证自动续期；国内版与国际版（WorkBuddy AI）个人账号每日自动签到（北京时间 09:45 + 当日固定抖动，失败一分钟后重试一次），后台也可手动签到并刷新余额；非流式请求由网关聚合返回
 - **Zed**：复用 Zed 账号额度（`gpt-*`、`claude-*`），登录一次长期有效、凭证自动续期；`system_id` 依次取弹窗、`LLMROUTER_ZED_SYSTEM_ID`、本机安装数据库
 - **Command Code**：复用订阅额度（Go / Pro / GOAT / Max / Ultra）；`max_tokens` 上限 200000；可选零数据保留
 - **Codex 套餐**（两种凭证来源，加 Provider 时选择）：① Sign in with ChatGPT：浏览器授权后 llmrouter 以 OAuth 公共客户端动态注册，access token（1 小时）临期自动续期、refresh token（30 天）滚动轮换，出站走 `api.openai.com/v1/responses`，需要 ChatGPT Plus / Pro；② Codex CLI 登录态：把 `~/.codex/auth.json` 整份粘贴导入即可，出站走 ChatGPT 后端的 Codex 通道（`chatgpt.com/backend-api/codex/responses`）并自动伪装官方客户端（`chatgpt-account-id` / `originator` 等），模型目录用内置列表。两种来源共用：强制流式、不落盘，网关自动剥离该通道不支持的字段（`temperature` 等）与托管工具、把 `system` 折成 `developer`；用量与 ChatGPT 共享（Plus 为 5 小时窗口，达限 429 时按网关规则自动静音）；无浏览器环境可用粘贴回调 URL 兜底，或粘贴凭证 JSON 直接导入（三种格式：auth.json / SIWC 凭证记录 / 本网关 data.json 的 `codex` 字段；导入即续期验证并轮换 refresh token）；删除 Provider 会尝试在 OpenAI 侧吊销授权
